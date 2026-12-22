@@ -1,0 +1,100 @@
+# DRAFT Calico Enterprise policies for the agent namespaces, all STAGED (preview only, nothing enforced).
+# Review in Manager > Policies (staged flow counts), then convert Staged* -> real kinds to enforce.
+---
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata: {name: ai-guardrails}
+spec: {order: 200}
+---
+# Node IPs (kubelet probe source). CHANGE ME: fill from kubectl get nodes (see README); update when nodes change
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkSet
+metadata: {name: eks-nodes, labels: {role: k8s-node}}
+spec:
+  nets: [10.0.0.1/32, 10.0.0.2/32]
+---
+# Platform guardrail for every AI workload namespace: no node IAM creds, no k8s API,
+# no reaching into the Calico control plane. Everything else is passed to app policies.
+apiVersion: projectcalico.org/v3
+kind: StagedGlobalNetworkPolicy
+metadata: {name: ai-guardrails.ai-workload-baseline}
+spec:
+  tier: ai-guardrails
+  order: 100
+  namespaceSelector: "kubernetes.io/metadata.name in {'ai-testing'}"   # add other AI namespaces here
+  types: [Egress]
+  egress:
+    - action: Deny
+      destination: {nets: [169.254.169.254/32, 169.254.170.2/32]}       # EC2 IMDS / ECS creds
+    - action: Deny
+      destination: {services: {name: kubernetes, namespace: default}}   # kube-apiserver
+    - action: Deny
+      destination: {namespaceSelector: "projectcalico.org/name in {'calico-system', 'tigera-manager', 'tigera-elasticsearch', 'tigera-operator'}"}
+    - action: Pass
+---
+# Sanctioned AI egress only: Gemini for agents, PyPI for start-up installs.
+apiVersion: projectcalico.org/v3
+kind: StagedNetworkPolicy
+metadata: {name: default.claims-desk-egress, namespace: ai-testing}
+spec:
+  tier: default
+  order: 100
+  selector: all()
+  types: [Egress]
+  egress:
+    - action: Allow                                                     # DNS
+      protocol: UDP
+      destination: {namespaceSelector: projectcalico.org/name == 'kube-system', selector: k8s-app == 'kube-dns', ports: [53]}
+    - action: Allow
+      protocol: TCP
+      destination: {namespaceSelector: projectcalico.org/name == 'kube-system', selector: k8s-app == 'kube-dns', ports: [53]}
+    - action: Allow                                                     # sanctioned LLM
+      protocol: TCP
+      source: {selector: role == 'agent'}
+      destination: {domains: [generativelanguage.googleapis.com], ports: [443]}
+    - action: Allow                                                     # start-up pip install
+      protocol: TCP
+      destination: {domains: [pypi.org, files.pythonhosted.org], ports: [443]}
+    - action: Allow                                                     # in-namespace calls (ingress side decides who)
+      destination: {selector: all()}
+    - action: Deny                                                      # everything else (OpenAI, pastebin, ...)
+---
+# Least-privilege call graph: only the edges the workflow needs.
+apiVersion: projectcalico.org/v3
+kind: StagedNetworkPolicy
+metadata: {name: default.claims-desk-call-graph, namespace: ai-testing}
+spec:
+  tier: default
+  order: 200
+  selector: all()
+  types: [Ingress]
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source: {selector: app == 'loadgen'}
+      destination: {selector: app == 'intake-agent', ports: [8080]}
+    - action: Allow
+      protocol: TCP
+      source: {selector: app == 'intake-agent'}
+      destination: {selector: "app in {'policy-agent', 'fraud-agent', 'adjudicator-agent'}", ports: [8080]}
+    - action: Allow
+      protocol: TCP
+      source: {selector: app == 'adjudicator-agent'}
+      destination: {selector: app == 'payout-agent', ports: [8080]}
+    - action: Allow
+      protocol: TCP
+      source: {selector: "app in {'policy-agent', 'fraud-agent', 'payout-agent'}"}
+      destination: {selector: app == 'claims-mcp', ports: [8000]}
+    - action: Allow                                                     # browser -> frontend (NLB keeps client IP)
+      protocol: TCP
+      source: {nets: [203.0.113.10/32]}     # CHANGE ME: your public IP
+      destination: {selector: app == 'frontend', ports: [8080]}
+    - action: Allow                                                     # frontend -> agents (claims + agent cards)
+      protocol: TCP
+      source: {selector: app == 'frontend'}
+      destination: {selector: role == 'agent', ports: [8080]}
+    - action: Allow                                                     # kubelet probes, node IPs only
+      protocol: TCP                                                     # (VPC CNI pods share 192.168.0.0/16, so no CIDR here)
+      source: {namespaceSelector: global(), selector: "role == 'k8s-node'"}
+      destination: {ports: [8000, 8080]}
+    - action: Deny

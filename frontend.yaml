@@ -1,0 +1,43 @@
+# Claims-desk web UI. Code: ConfigMap claims-desk-frontend (from frontend.py).
+# Exposed on its own AWS NLB, reachable only from the source ranges below.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: frontend, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: frontend, namespace: ai-testing, labels: {app: frontend, role: frontend}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: frontend}}
+  template:
+    metadata: {labels: {app: frontend, role: frontend, demo: claims-desk}}
+    spec:
+      serviceAccountName: frontend
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["python", "-u", "/app/frontend.py"]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 10m, memory: 48Mi}, limits: {memory: 128Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-frontend}}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: ai-testing
+  labels: {app: frontend}
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local          # keep the client IP (Calico policy sees it)
+  loadBalancerSourceRanges:
+    - 203.0.113.10/32                   # CHANGE ME: your public IP (see README)
+  selector: {app: frontend}
+  ports: [{name: http, port: 80, targetPort: 8080}]

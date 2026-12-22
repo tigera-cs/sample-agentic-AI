@@ -1,0 +1,258 @@
+# ai-testing: claims-desk multi-agent demo (5 Gemini agents + MCP server + traffic generator).
+# Code: ConfigMap claims-desk-code (from agent.py). Gemini key: Secret gemini-api-key (created out of band).
+# Call graph: loadgen -> intake -> {policy, fraud, adjudicator}; adjudicator -> payout;
+#             policy/fraud/payout -> claims-mcp (MCP, :8000/mcp); agents -> generativelanguage.googleapis.com
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: claims-mcp, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: claims-mcp, namespace: ai-testing, labels: {app: claims-mcp, role: mcp-server}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: claims-mcp}}
+  template:
+    metadata: {labels: {app: claims-mcp, role: mcp-server, demo: claims-desk}}
+    spec:
+      serviceAccountName: claims-mcp
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: claims-mcp}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          ports: [{name: http, containerPort: 8000}]
+          startupProbe: {tcpSocket: {port: 8000}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: claims-mcp, namespace: ai-testing, labels: {app: claims-mcp}}
+spec:
+  selector: {app: claims-mcp}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: intake-agent, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: intake-agent, namespace: ai-testing, labels: {app: intake-agent, role: agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: intake-agent}}
+  template:
+    metadata: {labels: {app: intake-agent, role: agent, demo: claims-desk}}
+    spec:
+      serviceAccountName: intake-agent
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore google-genai 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: intake-agent}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          envFrom: [{secretRef: {name: gemini-api-key}}]
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: intake-agent, namespace: ai-testing, labels: {app: intake-agent}}
+spec:
+  selector: {app: intake-agent}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: policy-agent, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: policy-agent, namespace: ai-testing, labels: {app: policy-agent, role: agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: policy-agent}}
+  template:
+    metadata: {labels: {app: policy-agent, role: agent, demo: claims-desk}}
+    spec:
+      serviceAccountName: policy-agent
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore google-genai 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: policy-agent}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          envFrom: [{secretRef: {name: gemini-api-key}}]
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: policy-agent, namespace: ai-testing, labels: {app: policy-agent}}
+spec:
+  selector: {app: policy-agent}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: fraud-agent, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fraud-agent, namespace: ai-testing, labels: {app: fraud-agent, role: agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: fraud-agent}}
+  template:
+    metadata: {labels: {app: fraud-agent, role: agent, demo: claims-desk}}
+    spec:
+      serviceAccountName: fraud-agent
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore google-genai 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: fraud-agent}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          envFrom: [{secretRef: {name: gemini-api-key}}]
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: fraud-agent, namespace: ai-testing, labels: {app: fraud-agent}}
+spec:
+  selector: {app: fraud-agent}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: adjudicator-agent, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: adjudicator-agent, namespace: ai-testing, labels: {app: adjudicator-agent, role: agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: adjudicator-agent}}
+  template:
+    metadata: {labels: {app: adjudicator-agent, role: agent, demo: claims-desk}}
+    spec:
+      serviceAccountName: adjudicator-agent
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore google-genai 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: adjudicator-agent}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          envFrom: [{secretRef: {name: gemini-api-key}}]
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: adjudicator-agent, namespace: ai-testing, labels: {app: adjudicator-agent}}
+spec:
+  selector: {app: adjudicator-agent}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: payout-agent, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payout-agent, namespace: ai-testing, labels: {app: payout-agent, role: agent}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: payout-agent}}
+  template:
+    metadata: {labels: {app: payout-agent, role: agent, demo: claims-desk}}
+    spec:
+      serviceAccountName: payout-agent
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install --no-cache-dir -q --disable-pip-version-check --root-user-action=ignore google-genai 'mcp<2' && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: payout-agent}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          envFrom: [{secretRef: {name: gemini-api-key}}]
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {tcpSocket: {port: 8080}, periodSeconds: 5, failureThreshold: 60}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payout-agent, namespace: ai-testing, labels: {app: payout-agent}}
+spec:
+  selector: {app: payout-agent}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: loadgen, namespace: ai-testing}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loadgen, namespace: ai-testing, labels: {app: loadgen, role: loadgen}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: loadgen}}
+  template:
+    metadata: {labels: {app: loadgen, role: loadgen, demo: claims-desk}}
+    spec:
+      serviceAccountName: loadgen
+      automountServiceAccountToken: false
+      containers:
+        - name: main
+          image: python:3.12-slim
+          command: ["sh", "-c", "pip install -q --disable-pip-version-check --root-user-action=ignore pip && exec python -u /app/agent.py"]
+          env:
+            - {name: AGENT_ROLE, value: loadgen}
+            - {name: GEMINI_MODEL, value: gemini-3.1-flash-lite}
+          resources: {requests: {cpu: 20m, memory: 96Mi}, limits: {memory: 384Mi}}
+          volumeMounts: [{name: code, mountPath: /app, readOnly: true}]
+      volumes: [{name: code, configMap: {name: claims-desk-code}}]
